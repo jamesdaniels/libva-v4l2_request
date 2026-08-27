@@ -646,8 +646,11 @@ VAStatus v4l2r_context_bind_surface(struct v4l2r_context *ctx,
 	/* The decode context provides the real storage now; drop any
 	 * standalone backing from pre-decode export probing. With a
 	 * conversion chain the backing IS the presented storage - keep it
-	 * (v4l2r_surface_convert_backing replaces a mismatched one). */
-	if (!ctx->conv)
+	 * (v4l2r_surface_convert_backing replaces a mismatched one). The
+	 * same applies when a consumer already exported the backing as the
+	 * surface's stable dma-buf: it stays, and every finished decode is
+	 * copied into it (v4l2r_surface_refresh_export_backing). */
+	if (!ctx->conv && !surface->export_backing)
 		v4l2r_surface_free_backing(surface);
 
 	if (starting) {

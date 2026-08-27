@@ -279,6 +279,69 @@ void v4l2r_surface_free_backing(struct v4l2r_surface *surface)
 }
 
 /*
+ * Copy a finished decode into the surface's exported standalone backing.
+ *
+ * When a consumer exported the surface before its first decode (Chromium
+ * exports at surface creation time and caches the dma-buf import), the
+ * exported memory is the standalone backing, not the decode CAPTURE
+ * buffer. Refresh the backing after every decode so the cached import
+ * shows the current frame. Analogous to the format converter writing into
+ * the backing, but done on the CPU. Runs on DQBUF completion (decode.c).
+ */
+void v4l2r_surface_refresh_export_backing(struct v4l2r_surface *surface)
+{
+	struct v4l2r_surface_backing *backing = surface->backing;
+	struct v4l2r_frame_view view;
+	const uint8_t *src_luma, *src_chroma;
+	uint8_t *dst_luma, *dst_chroma;
+	uint32_t rows, row_bytes;
+
+	if (!surface->export_backing || !backing || !surface->ctx ||
+	    surface->capture_index < 0 || surface->ctx->conv)
+		return;
+
+	if (v4l2r_surface_capture_view(surface, true, &view) !=
+	    VA_STATUS_SUCCESS)
+		return;
+
+	if (backing->pixelformat != view.pixelformat)
+		return;
+
+	for (unsigned int i = 0; i < backing->nb_planes; i++) {
+		if (backing->map[i])
+			continue;
+		void *addr = mmap(NULL, backing->plane_size[i],
+				  PROT_READ | PROT_WRITE, MAP_SHARED,
+				  backing->dmabuf_fd[i], 0);
+		if (addr == MAP_FAILED)
+			return;
+		backing->map[i] = addr;
+	}
+
+	src_luma = view.map[0];
+	src_chroma = view.nb_planes > 1 ? (const uint8_t *)view.map[1] :
+		     src_luma + (size_t)view.pitch * view.height;
+	dst_luma = backing->map[0];
+	dst_chroma = backing->nb_planes > 1 ? (uint8_t *)backing->map[1] :
+		     dst_luma + (size_t)backing->pitch * backing->height;
+
+	rows = surface->height;
+	if (rows > view.height)
+		rows = view.height;
+	if (rows > backing->height)
+		rows = backing->height;
+
+	row_bytes = view.pitch < backing->pitch ? view.pitch : backing->pitch;
+
+	for (uint32_t y = 0; y < rows; y++)
+		memcpy(dst_luma + (size_t)y * backing->pitch,
+		       src_luma + (size_t)y * view.pitch, row_bytes);
+	for (uint32_t y = 0; y < (rows + 1) / 2; y++)
+		memcpy(dst_chroma + (size_t)y * backing->pitch,
+		       src_chroma + (size_t)y * view.pitch, row_bytes);
+}
+
+/*
  * Allocate dma-buf backing for a surface that is not bound to a decode
  * context, using the CAPTURE queue of one of the enumerated decoders on
  * a throwaway file descriptor. Each open of a mem2mem device is its own
@@ -787,7 +850,26 @@ VAStatus v4l2r_ExportSurfaceHandle(VADriverContextP va_ctx, VASurfaceID surface_
 	if (status != VA_STATUS_SUCCESS)
 		return status;
 
-	return fill_prime_descriptor(&view, flags, descriptor);
+	status = fill_prime_descriptor(&view, flags, descriptor);
+
+	/*
+	 * An export before the surface's first decode hands out standalone
+	 * backing rather than a decode CAPTURE buffer (there is nothing bound
+	 * to export yet). Consumers cache that dma-buf as the surface's
+	 * stable identity - Chromium exports right after vaCreateSurfaces()
+	 * and imports the handle exactly once - so from here on the backing
+	 * must stay the surface's presented storage: keep it across binds and
+	 * copy every finished decode into it (decode.c).
+	 */
+	if (status == VA_STATUS_SUCCESS && surface->backing &&
+	    !surface->export_backing &&
+	    !(surface->ctx && surface->ctx->conv)) {
+		surface->export_backing = true;
+		v4l2r_trace("surface 0x%08x: pre-decode export, backing kept "
+			    "as presented storage\n", surface->id);
+	}
+
+	return status;
 }
 
 /* --- unsupported display path --- */

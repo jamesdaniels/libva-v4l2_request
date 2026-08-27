@@ -198,6 +198,9 @@ static int dequeue_buffer(struct v4l2r_context *ctx, enum v4l2_buf_type type)
 			 * overlaps subsequent decodes. */
 			if (ctx->conv)
 				v4l2r_convert_kick(ctx, buffer.index);
+			else
+				v4l2r_surface_refresh_export_backing(
+					ctx->captures[buffer.index].surface);
 		}
 	}
 

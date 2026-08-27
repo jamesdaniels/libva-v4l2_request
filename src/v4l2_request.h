@@ -176,6 +176,12 @@ struct v4l2r_surface {
 	int capture_index;		/* CAPTURE buffer index, -1 if unbound */
 	VASurfaceStatus status;
 	struct v4l2r_surface_backing *backing;
+	/* The standalone backing was exported (vaExportSurfaceHandle) before
+	 * the surface's first decode, so a consumer may hold its dma-buf as
+	 * the surface's stable identity (Chromium exports at surface creation
+	 * and caches the import). Keep the backing for the surface's lifetime
+	 * and copy every finished decode into it. */
+	bool export_backing;
 	/* A finished decode still needs (or is undergoing) format conversion
 	 * into the backing. Protected by ctx->mutex. */
 	bool convert_pending;
@@ -205,6 +211,7 @@ VAStatus v4l2r_surface_view(struct v4l2r_driver *drv,
 			    struct v4l2r_surface *surface, bool need_maps,
 			    struct v4l2r_frame_view *view);
 void v4l2r_surface_free_backing(struct v4l2r_surface *surface);
+void v4l2r_surface_refresh_export_backing(struct v4l2r_surface *surface);
 
 /* Per CAPTURE buffer state, lives in the context that allocated it. The
  * buffer holds the current decoded content of ->surface, or is free when
